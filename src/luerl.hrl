@@ -49,7 +49,8 @@
 -record(meta, {nil=nil,
                boolean=nil,
                number=nil,
-               string=nil
+               string=nil,
+               table=nil
               }).
 
 %% Frames for the call stack.

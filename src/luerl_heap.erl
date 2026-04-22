@@ -43,7 +43,9 @@
          alloc_funcdef/2,get_funcdef/2,set_funcdef/3,
          alloc_environment/2,get_env_var/3,set_env_var/4,
          get_metamethod/3,get_metamethod/4,
-         get_metatable/2, set_metatable/3
+         get_metatable/2, set_metatable/3,
+         set_table_type_meta/2,
+         get_global/1
         ]).
 
 -import(luerl_lib, [lua_error/2,badarg_error/3]).
@@ -239,7 +241,7 @@ set_table_key_key(#tref{i=N}=Tab, Key, Val, #luerl{tabs=Tst0}=St) ->
             Tst1 = Tst0#tstruct{data=Ts1},
             {value,[],St#luerl{tabs=Tst1}};
         error ->                                %Key does not exist
-            case get_metamethod_tab(Meta, <<"__newindex">>, Ts0) of
+            case get_metamethod(Tab, <<"__newindex">>, St) of
                 nil ->
                     %% Only add non-nil value.
                     Dict1 = if Val =:= nil -> Dict0;
@@ -259,7 +261,7 @@ set_table_key_int(#tref{i=N}=Tab, Key, I, Val, #luerl{tabs=Tst0}=St) ->
     #table{a=Arr0,meta=Meta}=T = ?GET_TABLE(N, Ts0),
     case array:get(I, Arr0) of
         nil ->                                  %Key does not exist
-            case get_metamethod_tab(Meta, <<"__newindex">>, Ts0) of
+            case get_metamethod(Tab, <<"__newindex">>, St) of
                 nil ->
                     %% Only add non-nil value, slightly faster (?)
                     Arr1 = if Val =:= nil -> Arr0;
@@ -325,8 +327,8 @@ get_table_key_int(#tref{i=N}=T, Key, I, #luerl{tabs=#tstruct{data=Ts}}=St) ->
         Val -> {value,Val,St}
     end.
 
-get_table_key_metamethod(Tab, Meta, Key, Ts, St) ->
-    case get_metamethod_tab(Meta, <<"__index">>, Ts) of
+get_table_key_metamethod(Tab, _Meta, Key, _Ts, St) ->
+    case get_metamethod(Tab, <<"__index">>, St) of
         nil -> {value,nil,St};
         Meth when ?IS_FUNCTION(Meth) ->
             {meta,Meth,[Tab,Key],St};
@@ -524,8 +526,11 @@ get_metamethod_tab(_, _, _) -> nil.             %Other types have no metatables
 %%
 %% Get the metatable of an object or its type metatable.
 
-get_metatable(#tref{i=T}, #luerl{tabs=Tst}) ->
-    (get_tstruct(T, Tst))#table.meta;
+get_metatable(#tref{i=T}, #luerl{tabs=Tst,meta=Meta}) ->
+    case (get_tstruct(T, Tst))#table.meta of
+        nil -> Meta#meta.table;
+        M   -> M
+    end;
 get_metatable(#usdref{i=U}, #luerl{usds=Ust}) ->
     (get_tstruct(U, Ust))#userdata.meta;
 get_metatable(nil, #luerl{meta=Meta}) -> Meta#meta.nil;
@@ -559,8 +564,23 @@ set_metatable(N, M, #luerl{meta=Meta0}=St) when is_number(N) ->
 set_metatable(B, M, #luerl{meta=Meta0}=St) when is_binary(B) ->
     Meta1 = Meta0#meta{string=M},
     St#luerl{meta=Meta1};
+% set_metatable({tref, T}, M, St) ->
+    % Meta1 = Meta0#meta{table=M},
 set_metatable(_, _, St) ->                      %Do nothing for the rest
     St.
+
+%% set_table_type_meta(MetaRef, State) -> State.
+%% Set the type-level fallback metatable for all plain tables (those whose
+%% per-table meta is nil). Called from outside luerl to avoid exposing
+%% the #luerl{} and #meta{} record definitions.
+
+set_table_type_meta(MetaRef, #luerl{meta=Meta0}=St) ->
+    Meta1 = Meta0#meta{table=MetaRef},
+    St#luerl{meta=Meta1}.
+
+%% get_global(State) -> GlobalTableRef.
+%% Return the tref for the global table (_G) without exposing #luerl{}.
+get_global(#luerl{g=G}) -> G.
 
 %% alloc_environment(Size, State) -> {Fref,State}
 %%
@@ -599,7 +619,7 @@ gc(#luerl{tabs=#tstruct{data=Tt0,free=Tf0}=Tab0,
           g=G,stk=Stk,cs=Cs,meta=Meta}=St) ->
     %% The root set consisting of global table and stack.
     Root = [Meta#meta.nil,Meta#meta.boolean,Meta#meta.number,Meta#meta.string,
-            G|Stk],
+            Meta#meta.table,G|Stk],
     %% Mark all seen tables and frames, i.e. return them.
     GcT = #gct{t=Tt0,s=[]},
     GcE = #gct{t=Et0,s=[]},
